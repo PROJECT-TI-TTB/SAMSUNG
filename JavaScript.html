@@ -1,0 +1,66 @@
+<script>
+const $=id=>document.getElementById(id);
+let APP={user:null,products:[]};
+function call(name,...args){return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||e)))[name](...args));}
+function money(n){return '฿'+Number(n||0).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function today(){const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}
+function monthNow(){return today().slice(0,7);}
+function showError(e){$('error').textContent=e.message||String(e);$('error').classList.remove('hidden');}
+function clearError(){$('error').classList.add('hidden');}
+function init(){
+  $('saleDate').value=today();$('reportMonth').value=monthNow();$('filterStart').value=monthNow()+'-01';$('filterEnd').value=today();
+  call('api_bootstrap').then(data=>{
+    APP=data;$('storeName').textContent=data.storeName;$('userName').textContent=data.user.name;$('userRole').textContent=data.user.role==='MANAGER'?'ผู้จัดการ':'พนักงาน';
+    if(data.user.role==='MANAGER') document.querySelectorAll('.manager-only').forEach(x=>x.classList.remove('hidden'));
+    addItem();loadSales();
+  }).catch(showError);
+}
+function addItem(){
+  const row=document.createElement('div');row.className='sale-row';
+  row.innerHTML=`<label class="product-field">รุ่นสินค้า<select class="product"></select></label><label>จำนวน<input class="qty" type="number" min="1" max="999" value="1"></label><label>ราคาต่อเครื่อง<input class="price" type="number" min="0" step="0.01" value="0"></label><button class="remove" type="button" title="ลบรายการ">×</button>`;
+  const sel=row.querySelector('.product');
+  APP.products.forEach(p=>{const o=document.createElement('option');o.value=p.id;o.textContent=p.name;sel.appendChild(o);});
+  function updatePrice(){const p=APP.products.find(x=>x.id===sel.value);row.querySelector('.price').value=p?p.price:0;preview();}
+  sel.addEventListener('change',updatePrice);row.querySelectorAll('input').forEach(x=>x.addEventListener('input',preview));
+  row.querySelector('.remove').onclick=()=>{row.remove();preview();};
+  $('items').appendChild(row);updatePrice();
+}
+function preview(){let total=0;document.querySelectorAll('.sale-row').forEach(r=>total+=(Number(r.querySelector('.qty').value)||0)*(Number(r.querySelector('.price').value)||0));$('previewTotal').textContent=money(total);}
+$('addItem').onclick=addItem;
+$('saveSale').onclick=async()=>{
+  clearError();const items=[...document.querySelectorAll('.sale-row')].map(r=>({productId:r.querySelector('.product').value,qty:r.querySelector('.qty').value,unitPrice:r.querySelector('.price').value}));
+  if(!items.length)return showError('กรุณาเพิ่มสินค้า');
+  $('saveSale').disabled=true;
+  try{const res=await call('api_saveSale',{date:$('saleDate').value,note:$('saleNote').value,items});alert(`บันทึกสำเร็จ ${res.count} รายการ ยอดรวม ${money(res.total)}`);$('items').innerHTML='';$('saleNote').value='';addItem();loadSales();}
+  catch(e){showError(e);}finally{$('saveSale').disabled=false;}
+};
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===b));
+  ['entry','history','report'].forEach(id=>$(id).classList.toggle('hidden',id!==b.dataset.tab));
+  if(b.dataset.tab==='history')loadSales();if(b.dataset.tab==='report')loadReport();
+});
+$('loadSales').onclick=loadSales;
+async function loadSales(){
+  try{const rows=await call('api_getSales',{start:$('filterStart').value,end:$('filterEnd').value});const body=$('salesBody');body.innerHTML='';
+    if(!rows.length){body.innerHTML='<tr><td colspan="7" class="empty">ไม่พบรายการขาย</td></tr>';return;}
+    rows.forEach(r=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${r.date}</td><td>${esc(r.product)}</td><td>${r.qty}</td><td>${money(r.amount)}</td><td>${money(r.commission)}</td><td>${esc(r.createdBy)}</td><td><button class="delete">ลบ</button></td>`;tr.querySelector('button').onclick=()=>deleteSale(r.id);body.appendChild(tr);});
+  }catch(e){showError(e);}
+}
+async function deleteSale(id){if(!confirm('ยืนยันลบรายการนี้?'))return;try{await call('api_deleteSale',id);loadSales();}catch(e){showError(e);}}
+async function loadReport(){
+  try{const r=await call('api_getReport',$('reportMonth').value);
+    $('kpiSales').textContent=money(r.total);$('kpiQty').textContent=r.qty.toLocaleString('th-TH');$('kpiComm').textContent=money(r.commission);$('kpiA').textContent=r.aQty.toLocaleString('th-TH');
+    $('targetSales').value=r.salesTarget;$('targetA').value=r.aTarget;
+    progress('sales',r.total,r.salesTarget);progress('a',r.aQty,r.aTarget);
+    fillTable('productBody',r.byProduct.map(x=>[esc(x.product),x.qty,money(x.amount),money(x.commission)]),4);
+    fillTable('dayBody',r.byDay.map(x=>[x.date,x.qty,money(x.amount)]),3);
+  }catch(e){showError(e);}
+}
+function progress(key,value,target){const pct=target>0?Math.min(100,value/target*100):0;$(`${key}Progress`).style.width=pct+'%';$(`${key}ProgressText`).textContent=(target>0?pct.toFixed(1):'0.0')+'%';}
+function fillTable(id,rows,cols){const b=$(id);b.innerHTML='';if(!rows.length){b.innerHTML=`<tr><td colspan="${cols}" class="empty">ยังไม่มีข้อมูล</td></tr>`;return;}rows.forEach(row=>{const tr=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');td.innerHTML=v;tr.appendChild(td);});b.appendChild(tr);});}
+$('reportMonth').onchange=loadReport;
+$('saveTarget').onclick=async()=>{try{await call('api_saveTarget',{month:$('reportMonth').value,salesTarget:$('targetSales').value,aTarget:$('targetA').value});alert('บันทึกเป้าหมายแล้ว');loadReport();}catch(e){showError(e);}};
+$('exportCsv').onclick=async()=>{try{const r=await call('api_exportCsv',$('reportMonth').value);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.content],{type:'text/csv;charset=utf-8;'}));a.download=r.filename;a.click();URL.revokeObjectURL(a.href);}catch(e){showError(e);}};
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+window.addEventListener('load',init);
+</script>
